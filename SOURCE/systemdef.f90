@@ -751,6 +751,7 @@ elseif(Flags%ISAPT.Eq.1) then
  SAPT%ic6 = Input%CalcParams%vdWCoef
  SAPT%Max_Cn = Input%CalcParams%Max_Cn
  SAPT%CAlpha = Input%CalcParams%CAlpha
+ SAPT%CmatSolver = Input%CalcParams%CmatSolver
 
  SAPT%Visual = Input%CalcParams%Visual
 

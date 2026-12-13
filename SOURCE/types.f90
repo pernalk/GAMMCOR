@@ -89,6 +89,11 @@ integer, parameter :: SAPTLEVEL0 = 0
 integer, parameter :: SAPTLEVEL1 = 1
 integer, parameter :: SAPTLEVEL2 = 2
 
+! solver for C(omega) in E2disp(Cmat) with Cholesky vectors
+integer, parameter :: CMAT_SOLVER_DIIS = 0
+integer, parameter :: CMAT_SOLVER_CHOL = 1
+integer, parameter :: CMAT_SOLVER_LU   = 2
+
 integer, parameter :: FLAG_CORE = 1
 integer, parameter :: FLAG_NOBASIS  = 0
 integer, parameter :: FLAG_REDVIRT  = 0
@@ -250,6 +255,7 @@ character(*),parameter :: PossibleUnits(2) = &
          integer :: NFreqOm
          double precision,allocatable :: FreqOm(:)
          logical :: CAlpha = .false.
+         integer :: CmatSolver = CMAT_SOLVER_DIIS
          logical :: DeclareGrid = .false.
 end type CalculationBlock
 
@@ -595,6 +601,7 @@ type SaptData
      integer :: InterfaceType = INTER_TYPE_DAL
      integer :: SaptLevel = SAPTLEVEL2
      integer :: SaptExch  = 0
+     integer :: CmatSolver = CMAT_SOLVER_DIIS
      integer :: InternalGrid = 0 
      integer :: NAO
      integer :: NCholesky

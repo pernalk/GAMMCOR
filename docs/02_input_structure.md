@@ -12,6 +12,7 @@
   - [JobType](#jobtype)
   - [RDMType](#rdmtype)
   - [TwoMoInt](#twomoint)
+  - [CmatSolver](#cmatsolver)
   - [Other keywords](#other-keywords)
 - [CholeskyBlock](#choleskyblock)
 - [System block](#system-block)
@@ -197,6 +198,18 @@ How the two-electron integrals in the molecular-orbital basis are stored.
 | `FOFO` | <!-- TODO --> |
 | `FULL` (or `FFFF`) | <!-- TODO --> |
 | `INCORE` | <!-- TODO --> |
+
+### CmatSolver
+
+Solver for C(omega) in the coupled dispersion energy E2disp(Cmat). It applies only to SAPT calculations with Cholesky-decomposed integrals and is ignored otherwise.
+
+| Value | Description |
+|---|---|
+| `DIIS` (default) | iterative solution with DIIS |
+| `CHOL` | direct solution of (ABPLUS*ABMIN + omega^2) C = ABPLUS*D^T in a symmetric positive-definite form (ABPLUS and ABMIN are symmetrized); one Cholesky factorization per frequency. If a matrix is not positive definite or ABPLUS/ABMIN are far from symmetric for a monomer, the LU solver is used for that monomer |
+| `LU` | direct solution of the same system with LU factorization (general, no symmetrization) |
+
+If a direct solver fails, the program falls back to the DIIS iterations and prints a warning. The output reports which solver was used. An unknown value stops the program.
 
 ### Other keywords
 
