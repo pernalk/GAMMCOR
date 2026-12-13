@@ -2284,6 +2284,9 @@ print*, 'SAPT%NFreq =', NFreq
 
 allocate(XFreq(NFreq),WFreq(NFreq))
 allocate(C0TildeA(A%NDimX,NCholesky),C0TildeB(B%NDimX,NCholesky))
+! zero before ABPM_HALFTRAN_GEN_L(...,C0Tilde,0d0,...) in C_AlphaExpand_unc
+C0TildeA = 0.d0
+C0TildeB = 0.d0
 allocate(CA(NCholesky,NCholesky),CB(NCholesky,NCholesky))
 
 call FreqGrid(XFreq,WFreq,NFreq)

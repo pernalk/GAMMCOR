@@ -2038,6 +2038,10 @@ double precision :: ErrMax
 PI = 4.0*ATAN(1.0)
 
 allocate(C1Tilde(NDimX,NCholesky),C2Tilde(NDimX,NCholesky),Work(NDimX,NCholesky))
+! zero before ABPM_HALFTRAN_GEN_L(...,C1Tilde/C2Tilde,0d0,...):
+! the routine computes fact*AOUT+..., and 0*NaN from uninitialized memory is NaN
+C1Tilde = 0.d0
+C2Tilde = 0.d0
 
 ! Calc: LAMBDA=(A0+Om^2)^-1
 call calculateLambda_blk(Lambda,LambdaIV,OmI**2,NDimX,nblk,A0Blk,A0BlkIV)
