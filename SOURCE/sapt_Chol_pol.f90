@@ -1,6 +1,6 @@
 module sapt_Chol_pol
 
-use tran, only : ABPM_HALFTRAN_GEN_L
+use tran, only : ABPM_HALFTRAN_GEN_L, sq_symmetrize
 use sapt_utils
 use timing
 
@@ -1214,6 +1214,10 @@ type(EBlockData),allocatable :: LambdaA(:),LambdaB(:)
 type(IterStats) :: iStatsA = IterStats()
 type(IterStats) :: iStatsB = IterStats()
 
+double precision :: Tcpu,Twall
+
+call gclock('START',Tcpu,Twall)
+
 ACAlpha = 1.0d0
 Pi = 4.0d0*atan(1.0)
 
@@ -1226,6 +1230,14 @@ if(A%NBasis.ne.B%NBasis) then
    stop
 else
    NBas = A%NBasis
+endif
+
+! direct solution of the linear system for C(omega)
+! instead of the DIIS iterations (keyword CmatSolver)
+if(SAPT%CmatSolver/=CMAT_SOLVER_DIIS) then
+   call e2disp_Cmat_Chol_direct(A,B,SAPT,info)
+   if(info==0) return
+   write(LOUT,'(/1x,a)') 'WARNING! Falling back to the DIIS iterations for C(omega)'
 endif
 
 !! get Dmat
@@ -1290,6 +1302,10 @@ write(lout,'(/1x,a,i3)') 'SAPT%NFreq =', NFreq
 
 allocate(XFreq(NFreq),WFreq(NFreq))
 allocate(CTildeA(A%NDimX,NCholesky),CTildeB(B%NDimX,NCholesky))
+! start from zero: ABPM_HALFTRAN_GEN_L computes fact*AOUT+..., and 0*NaN from
+! uninitialized memory would poison the initial guess of the DIIS iterations
+CTildeA = 0d0
+CTildeB = 0d0
 allocate(CA(NCholesky,NCholesky),CB(NCholesky,NCholesky))
 
 call FreqGrid(XFreq,WFreq,NFreq)
@@ -1347,6 +1363,8 @@ SAPT%e2disp  = -8d0/Pi*e2d
 e2d = -8d0/Pi*e2d*1d3
 call print_en('E2disp(Cmat)',e2d,.false.)
 
+call gclock('E2disp(Cmat)',Tcpu,Twall)
+
 deallocate(CB,CA)
 deallocate(CTildeB,CTildeA)
 deallocate(WFreq,XFreq)
@@ -1355,6 +1373,337 @@ deallocate(ABPMB,ABPMA)
 deallocate(ABPTildeB,ABPTildeA)
 
 end subroutine e2disp_Cmat_Chol_block
+
+subroutine e2disp_Cmat_Chol_direct(A,B,SAPT,info)
+!
+! second-order dispersion energy in the coupled approximation
+! with Cholesky vectors, as in e2disp_Cmat_Chol_block, but
+! C(omega) is obtained from a direct solution of the linear system
+!
+!    (ABPLUS*ABMIN + omega^2) CTilde = ABPLUS*DChol^T
+!
+! which is the fixed point of the iterations in Cmat_blk_iterDIIS
+! (A0 blocks are not needed here)
+!
+! SAPT%CmatSolver = CMAT_SOLVER_CHOL :
+!    symmetric positive-definite form; with ABPLUS = L L^T,
+!    S = L^T ABMIN L and W = L^T DChol^T
+!       DChol*CTilde = W^T (S + omega^2)^-1 W
+!    ABPLUS and ABMIN are symmetrized first (as in ERPASYMM0);
+!    one Cholesky factorization of S + omega^2 per frequency
+! SAPT%CmatSolver = CMAT_SOLVER_LU :
+!    general form, dgesv for ABPLUS*ABMIN + omega^2
+!
+! if a Cholesky factorization fails for a monomer (ABPLUS or S + omega^2
+! is not positive definite), LU is used for that monomer
+!
+! info = 0  : SAPT%e2disp is set
+! info /= 0 : the linear system could not be solved;
+!             the caller falls back to the DIIS iterations
+!
+implicit none
+
+type(SystemBlock)   :: A, B
+type(SaptData)      :: SAPT
+integer,intent(out) :: info
+
+integer :: NCholesky,NFreq,ifreq
+integer :: i,j
+integer :: solverA,solverB
+double precision :: Pi,e2d,val,Om2
+double precision :: Tcpu,Twall
+double precision,allocatable :: XFreq(:),WFreq(:),EFreq(:)
+double precision,allocatable :: MatA(:,:),MatB(:,:)
+double precision,allocatable :: RhsA(:,:),RhsB(:,:)
+double precision,allocatable :: CA(:,:),CB(:,:)
+
+call gclock('START',Tcpu,Twall)
+
+info = 0
+Pi = 4.0d0*atan(1.0)
+NCholesky = SAPT%NCholesky
+
+solverA = SAPT%CmatSolver
+solverB = SAPT%CmatSolver
+
+write(LOUT,'(/1x,a)') 'C(omega) from a direct solution of the linear system'
+
+call Cmat_direct_setup('A','ABMAT_A',A%DChol,A%NDimX,NCholesky,solverA,MatA,RhsA)
+call Cmat_direct_setup('B','ABMAT_B',B%DChol,B%NDimX,NCholesky,solverB,MatB,RhsB)
+
+NFreq = 12
+write(lout,'(/1x,a,i3)') 'SAPT%NFreq =', NFreq
+
+allocate(XFreq(NFreq),WFreq(NFreq),EFreq(NFreq))
+allocate(CA(NCholesky,NCholesky),CB(NCholesky,NCholesky))
+
+call FreqGrid(XFreq,WFreq,NFreq)
+
+! start from the smallest frequency: if S + omega^2 is positive
+! definite there, it is positive definite for all frequencies
+ifreq = 1
+do while(ifreq<=NFreq)
+
+   Om2 = XFreq(ifreq)**2
+
+   call Cmat_direct_freq(solverA,MatA,RhsA,A%DChol,Om2,A%NDimX,NCholesky,CA,info)
+   if(info/=0) then
+      ! info<0 is an illegal argument, not a lack of positive definiteness
+      if(solverA/=CMAT_SOLVER_CHOL.or.info<0) exit
+      write(LOUT,'(1x,a,e12.4)') &
+           'WARNING! Monomer A: S + omega^2 is not positive definite for omega =',XFreq(ifreq)
+      write(LOUT,'(1x,a)') '         switching to the LU solver'
+      solverA = CMAT_SOLVER_LU
+      deallocate(RhsA,MatA)
+      call Cmat_direct_setup('A','ABMAT_A',A%DChol,A%NDimX,NCholesky,solverA,MatA,RhsA)
+      info  = 0
+      ifreq = 1
+      cycle
+   endif
+
+   call Cmat_direct_freq(solverB,MatB,RhsB,B%DChol,Om2,B%NDimX,NCholesky,CB,info)
+   if(info/=0) then
+      if(solverB/=CMAT_SOLVER_CHOL.or.info<0) exit
+      write(LOUT,'(1x,a,e12.4)') &
+           'WARNING! Monomer B: S + omega^2 is not positive definite for omega =',XFreq(ifreq)
+      write(LOUT,'(1x,a)') '         switching to the LU solver'
+      solverB = CMAT_SOLVER_LU
+      deallocate(RhsB,MatB)
+      call Cmat_direct_setup('B','ABMAT_B',B%DChol,B%NDimX,NCholesky,solverB,MatB,RhsB)
+      info  = 0
+      ifreq = 1
+      cycle
+   endif
+
+   val = 0
+   do j=1,NCholesky
+      do i=1,NCholesky
+         val = val + CA(j,i)*CB(i,j)
+      enddo
+   enddo
+   EFreq(ifreq) = WFreq(ifreq)*val
+
+   ifreq = ifreq + 1
+
+enddo
+
+if(info==0) then
+
+   ! sum in the same order as in e2disp_Cmat_Chol_block
+   e2d = 0
+   do ifreq=NFreq,1,-1
+      e2d = e2d + EFreq(ifreq)
+   enddo
+
+   SAPT%e2disp  = -8d0/Pi*e2d
+
+   e2d = -8d0/Pi*e2d*1d3
+   call print_en('E2disp(Cmat)',e2d,.false.)
+
+   call gclock('E2disp(Cmat)',Tcpu,Twall)
+
+else
+
+   ! the time is reported by the caller, together with the DIIS iterations
+   write(LOUT,'(/1x,a,i10)') 'WARNING! Direct C(omega) solver failed with info =',info
+
+endif
+
+deallocate(CB,CA)
+deallocate(EFreq,WFreq,XFreq)
+deallocate(RhsB,MatB)
+deallocate(RhsA,MatA)
+
+end subroutine e2disp_Cmat_Chol_direct
+
+subroutine Cmat_direct_setup(Mon,abfile,DChol,NDimX,NCholesky,solver,Mat,Rhs)
+!
+! prepare the matrices for Cmat_direct_freq
+! from ABPLUS and ABMIN stored in abfile
+!
+! solver = CMAT_SOLVER_CHOL : Mat = S = L^T ABMIN L, Rhs = W = L^T DChol^T
+!                             where ABPLUS = L L^T (after symmetrization)
+! solver = CMAT_SOLVER_LU   : Mat = ABPLUS*ABMIN,    Rhs = ABPLUS*DChol^T
+!
+! if ABPLUS is not positive definite, solver is changed to CMAT_SOLVER_LU
+!
+implicit none
+
+character(*),intent(in) :: Mon,abfile
+integer,intent(in)      :: NDimX,NCholesky
+integer,intent(inout)   :: solver
+double precision,intent(in) :: DChol(NCholesky,NDimX)
+double precision,allocatable,intent(out) :: Mat(:,:),Rhs(:,:)
+
+integer :: iunit,info
+integer :: i,j
+double precision :: asymP,asymM
+double precision,allocatable :: ABPLUS(:,:),ABMIN(:,:)
+double precision,parameter :: BigAsym = 1.d-4
+
+allocate(ABPLUS(NDimX,NDimX),ABMIN(NDimX,NDimX))
+allocate(Rhs(NDimX,NCholesky))
+
+do
+
+   open(newunit=iunit,file=abfile,status='OLD',&
+        access='SEQUENTIAL',form='UNFORMATTED')
+   read(iunit) ABPLUS
+   read(iunit) ABMIN
+   close(iunit)
+
+   if(solver/=CMAT_SOLVER_CHOL) exit
+
+   asymP = sq_asymmetry(ABPLUS,NDimX)
+   asymM = sq_asymmetry(ABMIN,NDimX)
+   write(LOUT,'(1x,a,a,a,e10.3,a,e10.3)') 'Monomer ',Mon, &
+        ': asymmetry of ABPLUS =',asymP,', of ABMIN =',asymM
+   ! the symmetric form is not equivalent to the general one
+   ! if ABPLUS/ABMIN are far from symmetric
+   if(max(asymP,asymM)>BigAsym) then
+      write(LOUT,'(1x,a,a,a)') 'WARNING! Monomer ',Mon, &
+           ': ABPLUS/ABMIN are far from symmetric, switching to the LU solver'
+      solver = CMAT_SOLVER_LU
+      exit
+   endif
+
+   call sq_symmetrize(ABPLUS,NDimX)
+   call sq_symmetrize(ABMIN,NDimX)
+
+   ! ABPLUS = L L^T
+   call dpotrf('L',NDimX,ABPLUS,NDimX,info)
+   if(info==0) exit
+
+   write(LOUT,'(1x,a,a,a)') 'WARNING! Monomer ',Mon, &
+        ': ABPLUS is not positive definite, switching to the LU solver'
+   solver = CMAT_SOLVER_LU
+
+enddo
+
+if(solver==CMAT_SOLVER_CHOL) then
+
+   write(LOUT,'(1x,a,a,a)') 'Monomer ',Mon,': Cholesky solver'
+
+   ! S = L^T ABMIN L (in place)
+   call dtrmm('R','L','N','N',NDimX,NDimX,1d0,ABPLUS,NDimX,ABMIN,NDimX)
+   call dtrmm('L','L','T','N',NDimX,NDimX,1d0,ABPLUS,NDimX,ABMIN,NDimX)
+
+   ! W = L^T DChol^T
+   do j=1,NCholesky
+      do i=1,NDimX
+         Rhs(i,j) = DChol(j,i)
+      enddo
+   enddo
+   call dtrmm('L','L','T','N',NDimX,NCholesky,1d0,ABPLUS,NDimX,Rhs,NDimX)
+
+   call move_alloc(ABMIN,Mat)
+
+else
+
+   write(LOUT,'(1x,a,a,a)') 'Monomer ',Mon,': LU solver'
+
+   allocate(Mat(NDimX,NDimX))
+   call dgemm('N','N',NDimX,NDimX,NDimX,1d0,ABPLUS,NDimX,ABMIN,NDimX,0d0,Mat,NDimX)
+   call dgemm('N','T',NDimX,NCholesky,NDimX,1d0,ABPLUS,NDimX,DChol,NCholesky,0d0,Rhs,NDimX)
+
+   deallocate(ABMIN)
+
+endif
+
+deallocate(ABPLUS)
+
+end subroutine Cmat_direct_setup
+
+subroutine Cmat_direct_freq(solver,Mat,Rhs,DChol,Om2,NDimX,NCholesky,C,info)
+!
+! C = DChol*CTilde(omega) for a single frequency, Om2 = omega^2
+! Mat and Rhs are prepared in Cmat_direct_setup
+!
+! info /= 0 : the factorization failed (C is not set)
+!
+implicit none
+
+integer,intent(in) :: solver
+integer,intent(in) :: NDimX,NCholesky
+double precision,intent(in)  :: Om2
+double precision,intent(in)  :: Mat(NDimX,NDimX),Rhs(NDimX,NCholesky)
+double precision,intent(in)  :: DChol(NCholesky,NDimX)
+double precision,intent(out) :: C(NCholesky,NCholesky)
+integer,intent(out) :: info
+
+integer :: i,j
+integer,allocatable :: ipiv(:)
+double precision,allocatable :: work(:,:),Y(:,:)
+
+allocate(work(NDimX,NDimX),Y(NDimX,NCholesky))
+
+work = Mat
+do i=1,NDimX
+   work(i,i) = work(i,i) + Om2
+enddo
+Y = Rhs
+
+if(solver==CMAT_SOLVER_CHOL) then
+
+   ! S + omega^2 = R R^T
+   call dpotrf('L',NDimX,work,NDimX,info)
+
+   if(info==0) then
+      ! Y = R^-1 W, C = Y^T Y
+      call dtrsm('L','L','N','N',NDimX,NCholesky,1d0,work,NDimX,Y,NDimX)
+      call dsyrk('L','T',NCholesky,NDimX,1d0,Y,NDimX,0d0,C,NCholesky)
+      do j=2,NCholesky
+         do i=1,j-1
+            C(i,j) = C(j,i)
+         enddo
+      enddo
+   endif
+
+else
+
+   allocate(ipiv(NDimX))
+
+   ! (ABPM + omega^2) CTilde = ABPTilde
+   call dgesv(NDimX,NCholesky,work,NDimX,ipiv,Y,NDimX,info)
+
+   if(info==0) then
+      call dgemm('N','N',NCholesky,NCholesky,NDimX,1d0,DChol,NCholesky,Y,NDimX,0d0,C,NCholesky)
+   endif
+
+   deallocate(ipiv)
+
+endif
+
+deallocate(Y,work)
+
+end subroutine Cmat_direct_freq
+
+function sq_asymmetry(mat,N) result(asym)
+!
+! relative asymmetry of a square matrix: |mat - mat^T|_F / |mat|_F
+!
+implicit none
+
+integer,intent(in) :: N
+double precision,intent(in) :: mat(N,N)
+double precision :: asym
+
+integer :: i,j
+double precision :: dnrm,anrm
+
+anrm = 0
+dnrm = 0
+do j=1,N
+   do i=1,N
+      anrm = anrm + mat(i,j)**2
+      dnrm = dnrm + (mat(i,j)-mat(j,i))**2
+   enddo
+enddo
+
+asym = 0
+if(anrm>0d0) asym = sqrt(dnrm/anrm)
+
+end function sq_asymmetry
 
 subroutine e2disp_Cmat_Chol_proj(Flags,A,B,SAPT)
 !
@@ -2280,6 +2629,9 @@ print*, 'SAPT%NFreq =', NFreq
 
 allocate(XFreq(NFreq),WFreq(NFreq))
 allocate(C0TildeA(A%NDimX,NCholesky),C0TildeB(B%NDimX,NCholesky))
+! zero before ABPM_HALFTRAN_GEN_L(...,C0Tilde,0d0,...) in C_AlphaExpand_unc
+C0TildeA = 0.d0
+C0TildeB = 0.d0
 allocate(CA(NCholesky,NCholesky),CB(NCholesky,NCholesky))
 
 call FreqGrid(XFreq,WFreq,NFreq)

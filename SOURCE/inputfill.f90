@@ -845,6 +845,21 @@ subroutine read_block_calculation(CalcParams, line)
       case ("CALPHA")
              read(val,*) CalcParams%CAlpha
 
+      case ("CMATSOLVER")
+           ! solver for C(omega) in E2disp(Cmat) with Cholesky vectors
+           if (uppercase(val) == "DIIS") then
+              CalcParams%CmatSolver = CMAT_SOLVER_DIIS
+           elseif (uppercase(val) == "CHOL".or.&
+                   uppercase(val) == "CHOLESKY") then
+              CalcParams%CmatSolver = CMAT_SOLVER_CHOL
+           elseif (uppercase(val) == "LU") then
+              CalcParams%CmatSolver = CMAT_SOLVER_LU
+           else
+              write(LOUT,'(1x,a)') 'ERROR! Unknown CmatSolver: '//trim(val)
+              write(LOUT,'(1x,a)') 'Available: DIIS (default), CHOL, LU'
+              stop
+           endif
+
       case ("SAPTLEVEL")
            if (uppercase(val) == "0".or.&
                uppercase(val) == "SAPT0") then
