@@ -1290,6 +1290,10 @@ write(lout,'(/1x,a,i3)') 'SAPT%NFreq =', NFreq
 
 allocate(XFreq(NFreq),WFreq(NFreq))
 allocate(CTildeA(A%NDimX,NCholesky),CTildeB(B%NDimX,NCholesky))
+! start from zero: ABPM_HALFTRAN_GEN_L computes fact*AOUT+..., and 0*NaN from
+! uninitialized memory would poison the initial guess of the DIIS iterations
+CTildeA = 0d0
+CTildeB = 0d0
 allocate(CA(NCholesky,NCholesky),CB(NCholesky,NCholesky))
 
 call FreqGrid(XFreq,WFreq,NFreq)
